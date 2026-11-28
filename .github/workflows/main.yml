@@ -1,0 +1,69 @@
+name: Build APKs
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project and find it
+        id: proj
+        run: |
+          mkdir -p "$RUNNER_TEMP/proj"
+          z=$(find . -name '*.zip' -not -path './.git/*' | head -1)
+          if [ -n "$z" ]; then
+            echo "Unzipping $z"
+            unzip -q -o "$z" -d "$RUNNER_TEMP/proj"
+          fi
+          f=$(find "$RUNNER_TEMP/proj" . -name settings.gradle.kts -not -path '*/.git/*' 2>/dev/null | head -1)
+          if [ -z "$f" ]; then
+            echo "No Gradle project found (no settings.gradle.kts)."
+            ls -R . | head -50
+            exit 1
+          fi
+          echo "Project folder: $(dirname "$f")"
+          echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APKs
+        working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --console=plain 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          echo ""
+          echo "=================== ERRORS ==================="
+          grep -nE "^e: |error:|What went wrong|Execution failed|Unresolved reference|Cannot find" -A3 build.log | head -80
+          echo "=============================================="
+          exit $code
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ steps.proj.outputs.dir }}/build.log
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flowly-debug-apks
+          path: |
+            ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+            ${{ steps.proj.outputs.dir }}/demo/build/outputs/apk/debug/*.apk
